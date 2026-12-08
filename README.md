@@ -4,10 +4,11 @@ Suivi du temps par ticket Jira, pour imputer ses journées sans erreur. PWA Next
 
 ## Fonctionnalités
 
-- **Suivi** : démarrer, mettre en pause ou changer de ticket d'un tap (`PROJ-123 titre` + Entrée crée le ticket)
-- **Journée** : timeline éditable (déplacer, combler les trous, découper)
+- **Suivi** : démarrer, mettre en pause, changer d'activité, terminer la journée (arrêt automatique à 18h30 si oubli)
+- **Recherche** : par clé, titre ou catégorie (`ticket`, `pause`, `prière`…), avec liste par catégorie
+- **Journée** : timeline éditable, statut du jour (congé, maladie, férié, non travaillé), vider la journée
 - **Imputer** : grille hebdomadaire arrondie, prête à recopier dans Jira
-- **Stats et historique** : graphiques, jours passés, journal des actions
+- **Stats et historique** : graphiques, calendrier mensuel, journal des actions
 - **Sync** : export / import d'un fichier JSON entre ordinateur et téléphone
 
 ## Démarrer
