@@ -14,10 +14,11 @@ import {
   Pause,
   Play,
   Globe,
+  ArrowLeftRight,
 } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { useNav, type Tab } from "@/lib/nav";
-import { useActivityMap, useHydrated, useMediaQuery, useNow, useRunning, useTz } from "@/lib/hooks";
+import { useActivityMap, useHydrated, useMediaQuery, useNow, useRunning, useTz, usePendingDays, haptic } from "@/lib/hooks";
 import { deviceTimezone, timeOfDay } from "@/lib/time";
 import { fmtDuration } from "@/lib/format";
 import { TrackView } from "./views/track-view";
@@ -28,6 +29,8 @@ import { HistoryView } from "./views/history-view";
 import { ActivitiesView } from "./views/activities-view";
 import { SettingsView } from "./views/settings-view";
 import { SyncSheet, SyncPanel, LinkedFileAutosave, useDirty } from "./sync-sheet";
+import { SwitchSheet } from "./switch-sheet";
+import { InstallButton } from "./install";
 import { Button, Dot, Sheet, Toaster, cn, toast } from "./ui";
 
 const NAV: { tab: Tab; label: string; icon: typeof Timer }[] = [
@@ -99,12 +102,12 @@ function useShortcuts() {
       } else if (e.key === "/") {
         e.preventDefault();
         setTab("track");
-        setTimeout(() => (document.querySelector('input[placeholder^="Ticket"]') as HTMLInputElement | null)?.focus(), 30);
+        setTimeout(() => (document.querySelector("input[data-picker]") as HTMLInputElement | null)?.focus(), 30);
       } else if (/^[1-7]$/.test(e.key)) {
         setTab(NAV[Number(e.key) - 1].tab);
       } else if (useNav.getState().tab === "track" && /^[a-zA-Z]$/.test(e.key)) {
         // start typing anywhere on the tracking screen to search/switch
-        (document.querySelector('input[placeholder^="Ticket"]') as HTMLInputElement | null)?.focus();
+        (document.querySelector("input[data-picker]") as HTMLInputElement | null)?.focus();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -115,8 +118,54 @@ function useShortcuts() {
 function useServiceWorker() {
   useEffect(() => {
     if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then((reg) => {
+        // look for a new version whenever the app comes back to the foreground
+        const check = () => document.visibilityState === "visible" && reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", check);
+      })
+      .catch(() => {});
+    let notified = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || notified) return;
+      notified = true;
+      toast("Nouvelle version disponible", { action: { label: "Recharger", onClick: () => location.reload() } });
+    });
   }, []);
+}
+
+/** Stops a forgotten timer at the configured time (also catches up when the app was closed). */
+function useAutoStop() {
+  useEffect(() => {
+    const run = () => {
+      const at = useStore.getState().autoStopCheck(Date.now());
+      if (at) {
+        const tz = useStore.getState().settings.timezone;
+        toast(`Suivi arrêté automatiquement à ${timeOfDay(at, tz)}`, {
+          action: { label: "Reprendre", onClick: () => useStore.getState().resume() },
+        });
+      }
+    };
+    run();
+    const id = setInterval(run, 30_000);
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", run);
+    };
+  }, []);
+}
+
+/** Shows the number of days left to impute on the installed app icon. */
+function useAppBadge() {
+  const pending = usePendingDays().length;
+  useEffect(() => {
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (pending > 0) nav.setAppBadge?.(pending).catch(() => {});
+    else nav.clearAppBadge?.().catch(() => {});
+  }, [pending]);
 }
 
 function Shell() {
@@ -131,6 +180,8 @@ function Shell() {
   useDocumentTitle();
   useShortcuts();
   useServiceWorker();
+  useAutoStop();
+  useAppBadge();
 
   useEffect(() => {
     const sync = () => {
@@ -164,6 +215,7 @@ function Shell() {
           ))}
         </nav>
         <SidebarRunning />
+        <InstallButton className="mt-3 w-full" />
         <Button variant="outline" className="relative mt-3 w-full" onClick={() => setSyncOpen(true)}>
           <RefreshCw size={15} /> Synchroniser
           {dirty && <span className="absolute right-3 top-3 h-2 w-2 rounded-full bg-amber-500" />}
@@ -232,6 +284,7 @@ function Shell() {
       </div>
 
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Menu">
+        <InstallButton className="mb-3 w-full" />
         <div className="grid grid-cols-3 gap-2 pb-2">
           {NAV.filter((n) => !MOBILE_MAIN.includes(n.tab)).map((n) => (
             <button
@@ -250,6 +303,7 @@ function Shell() {
       </Sheet>
 
       <SyncSheet />
+      <SwitchSheet />
       <LinkedFileAutosave />
       {!onboarded && <Welcome />}
       <Toaster />
@@ -322,7 +376,18 @@ function MiniPlayer() {
         <span className="truncate text-sm font-medium">{a?.key ?? a?.name}</span>
         <span className="tabular ml-auto text-sm font-semibold">{fmtDuration(now - running.start, { seconds: true })}</span>
       </button>
-      <Button size="icon" variant="primary" onClick={() => useStore.getState().pause()} aria-label="Pause">
+      <Button size="icon" variant="secondary" onClick={() => useNav.getState().setSwitchOpen(true)} aria-label="Changer d'activité">
+        <ArrowLeftRight size={15} />
+      </Button>
+      <Button
+        size="icon"
+        variant="primary"
+        onClick={() => {
+          useStore.getState().pause();
+          haptic();
+        }}
+        aria-label="Pause"
+      >
         <Pause size={15} fill="currentColor" />
       </Button>
     </div>
