@@ -47,6 +47,24 @@ export interface Imputation {
   updatedAt: number;
 }
 
+export type DayStatus = "off" | "leave" | "sick" | "holiday";
+
+/** Marks a day as not worked (week-end worked days are simply days with entries). */
+export interface DayMark {
+  /** day key YYYY-MM-DD */
+  id: string;
+  status: DayStatus | null;
+  note?: string;
+  updatedAt: number;
+}
+
+export const DAY_STATUS_META: Record<DayStatus, { label: string; emoji: string }> = {
+  off: { label: "Non travaillé", emoji: "🌙" },
+  leave: { label: "Congé", emoji: "🏖️" },
+  sick: { label: "Maladie", emoji: "🤒" },
+  holiday: { label: "Férié", emoji: "🎉" },
+};
+
 export interface LogEvent {
   id: string;
   at: number;
@@ -60,7 +78,8 @@ export interface LogEvent {
     | "import"
     | "export"
     | "impute"
-    | "settings";
+    | "settings"
+    | "day";
   message: string;
 }
 
@@ -71,6 +90,12 @@ export interface Settings {
   roundingMode: "nearest" | "up";
   jiraBaseUrl: string;
   theme: "system" | "light" | "dark";
+  /** worked weekdays, 0 = Monday … 6 = Sunday */
+  workDays: number[];
+  /** stop a forgotten timer automatically */
+  autoStop: boolean;
+  /** "HH:MM" in the settings timezone */
+  autoStopTime: string;
   updatedAt: number;
 }
 
@@ -83,6 +108,7 @@ export interface DataFile {
   activities: Activity[];
   sessions: Session[];
   imputations: Imputation[];
+  dayMarks: DayMark[];
   log: LogEvent[];
 }
 

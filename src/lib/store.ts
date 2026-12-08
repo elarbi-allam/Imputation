@@ -6,13 +6,15 @@ import type {
   Activity,
   ActivityKind,
   DataFile,
+  DayMark,
+  DayStatus,
   Imputation,
   LogEvent,
   Session,
   Settings,
 } from "./types";
 import { KIND_META } from "./types";
-import { deviceTimezone } from "./time";
+import { atTime, dayBounds, dayKey, deviceTimezone, timeOfDay } from "./time";
 import { uid } from "./format";
 
 const MAX_LOG = 3000;
@@ -23,6 +25,7 @@ export interface Snapshot {
   activities: Activity[];
   sessions: Session[];
   imputations: Imputation[];
+  dayMarks: DayMark[];
 }
 
 interface State {
@@ -30,6 +33,7 @@ interface State {
   activities: Activity[];
   sessions: Session[];
   imputations: Imputation[];
+  dayMarks: DayMark[];
   log: LogEvent[];
   /** local-only metadata (not exported) */
   meta: {
@@ -39,6 +43,8 @@ interface State {
     lastChangeAt: number;
     lastActivityId: string | null;
     onboarded: boolean;
+    /** when the user (or auto-stop) last ended the work day */
+    dayEndedAt: number | null;
   };
   undoStack: Snapshot[];
 }
@@ -63,6 +69,13 @@ interface Actions {
   importData: (file: DataFile, mode: "merge" | "replace") => { added: number; updated: number };
   undo: () => string | null;
   resetAll: () => void;
+  /** Stops tracking and marks the work day as finished. */
+  endDay: () => void;
+  /** Stops a forgotten timer at the configured time. Returns the stop time if it did. */
+  autoStopCheck: (now: number) => number | null;
+  setDayMark: (day: string, status: DayStatus | null, note?: string) => void;
+  /** Deletes every entry (and imputation) of a day. Returns how many entries were removed. */
+  clearDay: (day: string) => number;
   completeOnboarding: () => void;
 }
 
@@ -78,6 +91,9 @@ function defaultSettings(): Settings {
     roundingMode: "nearest",
     jiraBaseUrl: "",
     theme: "system",
+    workDays: [0, 1, 2, 3, 4],
+    autoStop: true,
+    autoStopTime: "18:30",
     updatedAt: 0,
   };
 }
@@ -110,6 +126,7 @@ function initialState(): State {
     activities: seedActivities(),
     sessions: [],
     imputations: [],
+    dayMarks: [],
     log: [],
     meta: {
       device: uid().slice(0, 8),
@@ -118,6 +135,7 @@ function initialState(): State {
       lastChangeAt: 0,
       lastActivityId: null,
       onboarded: false,
+      dayEndedAt: null,
     },
     undoStack: [],
   };
@@ -209,6 +227,7 @@ export function validateFile(raw: unknown): DataFile {
     activities: f.activities,
     sessions: f.sessions,
     imputations: Array.isArray(f.imputations) ? f.imputations : [],
+    dayMarks: Array.isArray(f.dayMarks) ? f.dayMarks : [],
     log: Array.isArray(f.log) ? f.log : [],
   };
 }
@@ -228,7 +247,7 @@ export const useStore = create<Store>()(
           const undoStack = label
             ? [
                 ...s.undoStack.slice(-MAX_UNDO + 1),
-                { label, activities: s.activities, sessions: s.sessions, imputations: s.imputations },
+                { label, activities: s.activities, sessions: s.sessions, imputations: s.imputations, dayMarks: s.dayMarks },
               ]
             : s.undoStack;
           const log = logEntry
@@ -514,6 +533,7 @@ export const useStore = create<Store>()(
             activities: s.activities,
             sessions: s.sessions,
             imputations: s.imputations,
+            dayMarks: s.dayMarks,
             log: s.log,
           };
         },
@@ -540,6 +560,7 @@ export const useStore = create<Store>()(
                   activities: file.activities,
                   sessions: normalizeRunning(file.sessions, t),
                   imputations: file.imputations,
+                  dayMarks: file.dayMarks,
                   log: file.log,
                   meta: { ...s.meta, lastImportAt: t, lastExportAt: t },
                 };
@@ -547,17 +568,19 @@ export const useStore = create<Store>()(
               const a = mergeById(s.activities, file.activities);
               const se = mergeById(s.sessions, file.sessions);
               const im = mergeById(s.imputations, file.imputations);
+              const dm = mergeById(s.dayMarks, file.dayMarks);
               const logIds = new Set(s.log.map((l) => l.id));
               const log = [...s.log, ...file.log.filter((l) => !logIds.has(l.id))]
                 .sort((x, y) => x.at - y.at)
                 .slice(-MAX_LOG);
-              added = a.added + se.added + im.added;
-              updated = a.updated + se.updated + im.updated;
+              added = a.added + se.added + im.added + dm.added;
+              updated = a.updated + se.updated + im.updated + dm.updated;
               return {
                 settings: (file.settings.updatedAt ?? 0) > s.settings.updatedAt ? file.settings : s.settings,
                 activities: a.list,
                 sessions: normalizeRunning(se.list, t),
                 imputations: im.list,
+                dayMarks: dm.list,
                 log,
                 meta: { ...s.meta, lastImportAt: t },
               };
@@ -592,10 +615,88 @@ export const useStore = create<Store>()(
                 .map((x) => ({ ...x, deleted: true, updatedAt: t })),
             ],
             imputations: bump(snap.imputations, s.imputations),
+            dayMarks: bump(snap.dayMarks, s.dayMarks),
             undoStack: stack.slice(0, -1),
             meta: { ...s.meta, lastChangeAt: t },
           }));
           return snap.label;
+        },
+
+        endDay: () => {
+          const t = now();
+          if (get().sessions.some((x) => !x.deleted && x.end === null)) get().pause(t);
+          set((s) => ({
+            meta: { ...s.meta, dayEndedAt: t },
+            log: [...s.log, { id: uid(), at: t, type: "day" as const, message: "Fin de journée" }].slice(-MAX_LOG),
+          }));
+        },
+
+        autoStopCheck: (t) => {
+          const { settings, sessions } = get();
+          if (!settings.autoStop) return null;
+          const running = sessions.find((x) => !x.deleted && x.end === null);
+          if (!running) return null;
+          const tz = settings.timezone;
+          const day = dayKey(running.start, tz);
+          let stopAt = atTime(day, settings.autoStopTime || "18:30", tz);
+          // started after the auto-stop time (working late on purpose): stop at midnight instead
+          if (running.start >= stopAt) stopAt = dayBounds(day, tz)[1];
+          if (t < stopAt) return null;
+          get().pause(stopAt);
+          set((s) => ({
+            meta: { ...s.meta, dayEndedAt: stopAt },
+            log: [
+              ...s.log,
+              { id: uid(), at: t, type: "day" as const, message: `Arrêt automatique à ${timeOfDay(stopAt, tz)}` },
+            ].slice(-MAX_LOG),
+          }));
+          return stopAt;
+        },
+
+        setDayMark: (day, status, note) => {
+          const t = now();
+          commit(
+            "Statut du jour",
+            (s) => {
+              const cur = s.dayMarks.find((m) => m.id === day);
+              const next: DayMark = { id: day, status, note: note ?? cur?.note, updatedAt: t };
+              return {
+                dayMarks: cur ? s.dayMarks.map((m) => (m.id === day ? next : m)) : [...s.dayMarks, next],
+              };
+            },
+            { type: "day", message: `${day} : ${status ? `marqué « ${status} »` : "marqué travaillé"}` },
+          );
+        },
+
+        clearDay: (day) => {
+          const t = now();
+          const tz = get().settings.timezone;
+          const [from, to] = dayBounds(day, tz);
+          const removed = get().sessions.filter(
+            (x) => !x.deleted && x.start < to && (x.end ?? Number.POSITIVE_INFINITY) > from,
+          ).length;
+          if (!removed) return 0;
+          commit(
+            "Suppression des entrées du jour",
+            (s) => {
+              // drop a running session that started this day first, so carving does not push it forward
+              let sessions = s.sessions.map((x) =>
+                !x.deleted && x.end === null && x.start >= from && x.start < to
+                  ? { ...x, deleted: true, updatedAt: t }
+                  : x,
+              );
+              const c = carve(sessions, from, to, "", t);
+              sessions = c.sessions;
+              return {
+                sessions,
+                imputations: s.imputations.map((i) =>
+                  i.day === day ? { ...i, minutes: null, done: false, updatedAt: t } : i,
+                ),
+              };
+            },
+            { type: "delete", message: `Toutes les entrées du ${day} supprimées` },
+          );
+          return removed;
         },
 
         resetAll: () => {
@@ -615,9 +716,21 @@ export const useStore = create<Store>()(
         activities: s.activities,
         sessions: s.sessions,
         imputations: s.imputations,
+        dayMarks: s.dayMarks,
         log: s.log,
         meta: s.meta,
       }),
+      // new fields added in later versions get their defaults
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<State>;
+        return {
+          ...current,
+          ...p,
+          settings: { ...current.settings, ...(p.settings ?? {}) },
+          meta: { ...current.meta, ...(p.meta ?? {}) },
+          dayMarks: p.dayMarks ?? [],
+        };
+      },
     },
   ),
 );
