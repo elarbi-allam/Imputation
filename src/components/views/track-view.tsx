@@ -1,10 +1,10 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { Pause, Play, Clock, ChevronRight, CalendarClock, History } from "lucide-react";
+import { Pause, Play, Clock, ChevronRight, CalendarClock, History, ArrowLeftRight, Moon, Power } from "lucide-react";
 import { useStore } from "@/lib/store";
-import { useActivityMap, useLiveActivities, useNow, useRunning, useTz, useImputationMap } from "@/lib/hooks";
-import { summarizeDay, segmentsIn, imputationRows } from "@/lib/compute";
+import { useActivityMap, useLiveActivities, useNow, useRunning, useTz, usePendingDays, haptic } from "@/lib/hooks";
+import { summarizeDay } from "@/lib/compute";
 import { addDays, atTime, dayBounds, dayKey, timeOfDay, formatDay } from "@/lib/time";
 import { fmtDuration } from "@/lib/format";
 import { useNav } from "@/lib/nav";
@@ -30,8 +30,7 @@ export function TrackView() {
   const lastActivityId = useStore((s) => s.meta.lastActivityId);
   const acts = useActivityMap();
   const live = useLiveActivities();
-  const imps = useImputationMap();
-  const { startActivity, pause, resume, setRunningNote, updateSession } = useStore.getState();
+  const { startActivity, pause, resume, setRunningNote, updateSession, endDay } = useStore.getState();
   const openDay = useNav((s) => s.openDay);
   const openWeek = useNav((s) => s.openWeek);
   const [offset, setOffset] = useState("0");
@@ -69,6 +68,7 @@ export function TrackView() {
     const off = Number(offset);
     const at = now - off * 60000;
     startActivity(id, at);
+    haptic();
     const a = useStore.getState().activities.find((x) => x.id === id);
     toast(`${off ? `Depuis ${timeOfDay(at, tz)} · ` : ""}${a?.key ?? a?.name ?? ""}`, {
       action: { label: "Annuler", onClick: () => useStore.getState().undo() },
@@ -76,21 +76,10 @@ export function TrackView() {
     setOffset("0");
   };
 
-  // pending imputation reminder (previous worked days not fully marked as done)
-  const nowMin = Math.floor(now / 60000) * 60000;
-  const pendingDays = useMemo(() => {
-    const out: string[] = [];
-    for (let i = 1; i <= 14; i++) {
-      const d = addDays(today, -i);
-      const [f, t] = dayBounds(d, tz);
-      const segs = segmentsIn(sessions, f, t, nowMin);
-      if (!segs.length) continue;
-      const sum = summarizeDay(d, sessions, acts, tz, nowMin);
-      const rows = imputationRows(d, sum, acts, imps, settings);
-      if (rows.some((r) => !r.done && r.minutes > 0)) out.push(d);
-    }
-    return out;
-  }, [today, sessions, acts, imps, settings, tz, nowMin]);
+  const pendingDays = usePendingDays();
+  const dayEndedAt = useStore((s) => s.meta.dayEndedAt);
+  const setSwitchOpen = useNav((s) => s.setSwitchOpen);
+  const endedToday = !running && dayEndedAt !== null && dayKey(dayEndedAt, tz) === today;
 
   const runningElapsed = running ? now - running.start : 0;
   const runningToday = running ? summary.byActivity.get(running.activityId) ?? 0 : 0;
@@ -151,10 +140,42 @@ export function TrackView() {
                     <span>Aujourd&apos;hui : {fmtDuration(runningToday)}</span>
                   </div>
                 </div>
-                <Button variant="primary" size="lg" onClick={() => pause()} className="min-w-32">
-                  <Pause size={18} fill="currentColor" /> Pause
-                </Button>
+                <div className="grid w-full grid-cols-3 gap-2 sm:w-auto">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    onClick={() => {
+                      pause();
+                      haptic();
+                    }}
+                    className="flex-col gap-0.5 sm:flex-row sm:gap-2"
+                  >
+                    <Pause size={18} fill="currentColor" /> <span className="text-xs sm:text-base">Pause</span>
+                  </Button>
+                  <Button variant="secondary" size="lg" onClick={() => setSwitchOpen(true)} className="flex-col gap-0.5 sm:flex-row sm:gap-2">
+                    <ArrowLeftRight size={18} /> <span className="text-xs sm:text-base">Changer</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    onClick={() => {
+                      endDay();
+                      haptic(30);
+                      toast("Journée terminée · bonne soirée", {
+                        action: { label: "Annuler", onClick: () => useStore.getState().resume() },
+                      });
+                    }}
+                    className="flex-col gap-0.5 sm:flex-row sm:gap-2"
+                  >
+                    <Power size={18} /> <span className="text-xs sm:text-base">Fin de journée</span>
+                  </Button>
+                </div>
               </div>
+              {settings.autoStop && (
+                <p className="mt-3 text-[11px] text-muted">
+                  Arrêt automatique à {settings.autoStopTime} si vous oubliez (modifiable dans Réglages).
+                </p>
+              )}
               <input
                 value={running.note ?? ""}
                 onChange={(e) => setRunningNote(e.target.value)}
@@ -166,23 +187,42 @@ export function TrackView() {
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-4 p-5">
             <div>
-              <div className="text-xs font-medium text-muted">Aucun suivi en cours</div>
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
+                {endedToday ? <Moon size={13} /> : null}
+                {endedToday ? "Journée terminée" : "Aucun suivi en cours"}
+              </div>
               <div className="mt-1 text-lg font-semibold">
-                {lastEnd && dayKey(lastEnd, tz) === today
-                  ? `En pause depuis ${fmtDuration(now - lastEnd)}`
-                  : "Prêt à commencer la journée"}
+                {endedToday
+                  ? `Arrêtée à ${timeOfDay(dayEndedAt!, tz)} · ${fmtDuration(summary.billableMs)} à imputer`
+                  : lastEnd && dayKey(lastEnd, tz) === today
+                    ? `En pause depuis ${fmtDuration(now - lastEnd)}`
+                    : "Prêt à commencer la journée"}
               </div>
             </div>
-            {lastAct ? (
-              <Button variant="primary" size="lg" onClick={resume} className="max-w-full">
-                <Play size={18} fill="currentColor" />
-                <span className="truncate">Reprendre {lastAct.key ?? lastAct.name}</span>
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+              {lastAct && (
+                <Button
+                  variant={endedToday ? "secondary" : "primary"}
+                  size="lg"
+                  onClick={() => {
+                    resume();
+                    haptic();
+                  }}
+                  className="w-full min-w-0 sm:w-auto"
+                >
+                  <Play size={18} fill="currentColor" />
+                  <span className="truncate">Reprendre {lastAct.key ?? lastAct.name}</span>
+                </Button>
+              )}
+              <Button
+                variant={lastAct && !endedToday ? "secondary" : "primary"}
+                size="lg"
+                onClick={() => setSwitchOpen(true)}
+                className="w-full sm:w-auto"
+              >
+                <ArrowLeftRight size={18} /> {lastAct ? "Autre activité" : "Démarrer"}
               </Button>
-            ) : (
-              <Button variant="primary" size="lg" onClick={() => pickerRef.current?.focus()}>
-                <Play size={18} fill="currentColor" /> Démarrer
-              </Button>
-            )}
+            </div>
           </div>
         )}
       </Card>
@@ -191,12 +231,9 @@ export function TrackView() {
       <div>
         <SectionTitle
           right={
-            <Segmented
-              value={offset}
-              onChange={setOffset}
-              options={OFFSETS}
-              className="max-w-full overflow-x-auto"
-            />
+            <div className="hidden sm:block">
+              <Segmented value={offset} onChange={setOffset} options={OFFSETS} />
+            </div>
           }
         >
           {running ? "Basculer vers" : "Démarrer"}

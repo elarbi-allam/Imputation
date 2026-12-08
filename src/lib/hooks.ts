@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useStore } from "./store";
-import { activityMap, imputationMap } from "./compute";
-import { dayKey } from "./time";
+import { activityMap, imputationMap, imputationRows, segmentsIn, summarizeDay } from "./compute";
+import { addDays, dayBounds, dayKey } from "./time";
 
 /** Current time, ticking every `interval` ms. */
 export function useNow(interval = 1000): number {
@@ -68,4 +68,36 @@ export function useMediaQuery(q: string): boolean {
     () => matchMedia(q).matches,
     () => false,
   );
+}
+
+/** Past days (last 21) with tracked billable time not yet marked as logged in Jira. */
+export function usePendingDays(): string[] {
+  const tz = useTz();
+  const now = useNow(60_000);
+  const nowMin = Math.floor(now / 60000) * 60000;
+  const today = dayKey(nowMin, tz);
+  const sessions = useStore((s) => s.sessions);
+  const settings = useStore((s) => s.settings);
+  const dayMarks = useStore((s) => s.dayMarks);
+  const acts = useActivityMap();
+  const imps = useImputationMap();
+  return useMemo(() => {
+    const marked = new Set(dayMarks.filter((m) => m.status).map((m) => m.id));
+    const out: string[] = [];
+    for (let i = 1; i <= 21; i++) {
+      const d = addDays(today, -i);
+      if (marked.has(d)) continue;
+      const [f, t] = dayBounds(d, tz);
+      if (!segmentsIn(sessions, f, t, nowMin).length) continue;
+      const rows = imputationRows(d, summarizeDay(d, sessions, acts, tz, nowMin), acts, imps, settings);
+      if (rows.some((r) => !r.done && r.minutes > 0)) out.push(d);
+    }
+    return out;
+  }, [today, sessions, acts, imps, settings, tz, nowMin, dayMarks]);
+}
+
+export function haptic(ms = 12) {
+  try {
+    navigator.vibrate?.(ms);
+  } catch {}
 }

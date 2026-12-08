@@ -11,6 +11,8 @@ interface Nav {
   /** selected week (monday) in Impute view (null = current) */
   week: string | null;
   syncOpen: boolean;
+  switchOpen: boolean;
+  setSwitchOpen: (v: boolean) => void;
   setTab: (t: Tab) => void;
   openDay: (d: string | null) => void;
   openWeek: (w: string | null) => void;
@@ -22,6 +24,8 @@ export const useNav = create<Nav>((set) => ({
   day: null,
   week: null,
   syncOpen: false,
+  switchOpen: false,
+  setSwitchOpen: (switchOpen) => set({ switchOpen }),
   setTab: (tab) => {
     set({ tab });
     if (typeof window !== "undefined") {
