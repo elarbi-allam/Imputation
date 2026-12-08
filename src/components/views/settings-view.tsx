@@ -1,13 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Globe, Target, Ruler, Link as LinkIcon, Palette, Database, Smartphone, Trash2, RefreshCw } from "lucide-react";
+import { Globe, Target, Ruler, CalendarDays, Power, Link as LinkIcon, Palette, Database, Smartphone, Trash2, RefreshCw } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { useNav } from "@/lib/nav";
 import { useNow } from "@/lib/hooks";
 import { allTimezones, deviceTimezone, offsetLabel, timeOfDay } from "@/lib/time";
 import { fmtHours, parseDuration } from "@/lib/format";
-import { Button, Card, Input, Label, Segmented, toast } from "../ui";
+import { Button, Card, Input, Label, Segmented, Toggle, toast } from "../ui";
+import { InstallButton } from "../install";
 
 export function SettingsView() {
   const settings = useStore((s) => s.settings);
@@ -85,6 +86,52 @@ export function SettingsView() {
           />
           <span className="text-sm text-muted">heures à imputer par jour</span>
         </div>
+      </Section>
+
+      <Section icon={<CalendarDays size={16} />} title="Jours travaillés">
+        <div className="flex flex-wrap gap-1.5">
+          {["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((l, i) => {
+            const on = settings.workDays.includes(i);
+            return (
+              <button
+                key={l}
+                onClick={() =>
+                  update({ workDays: on ? settings.workDays.filter((d) => d !== i) : [...settings.workDays, i].sort() })
+                }
+                className={`h-10 w-12 rounded-xl border text-sm font-medium transition ${
+                  on ? "border-accent bg-accent/10 text-accent" : "border-line text-muted hover:text-fg"
+                }`}
+              >
+                {l}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-muted">
+          Les autres jours sont considérés comme repos : pas de rappel s&apos;ils sont vides. Pour un congé ou un jour férié, utilisez le statut du jour dans « Journée ».
+        </p>
+      </Section>
+
+      <Section icon={<Power size={16} />} title="Fin de journée automatique">
+        <Toggle
+          checked={settings.autoStop}
+          onChange={(v) => update({ autoStop: v })}
+          label="Arrêter le chrono si j'oublie"
+        />
+        {settings.autoStop && (
+          <div className="mt-3 flex items-center gap-3">
+            <Input
+              type="time"
+              value={settings.autoStopTime}
+              onChange={(e) => e.target.value && update({ autoStopTime: e.target.value })}
+              className="w-32"
+            />
+            <span className="text-sm text-muted">heure d&apos;arrêt</span>
+          </div>
+        )}
+        <p className="mt-2 text-xs text-muted">
+          Une session encore ouverte à cette heure est clôturée à cette heure précise, même si l&apos;app était fermée. Si vous démarrez après cette heure (travail tardif), elle est clôturée à minuit.
+        </p>
       </Section>
 
       <Section icon={<Ruler size={16} />} title="Arrondi des imputations">
@@ -184,6 +231,7 @@ export function SettingsView() {
           </li>
         </ul>
         <p className="mt-2 text-xs text-muted">L&apos;application fonctionne ensuite hors ligne.</p>
+        <InstallButton className="mt-3" />
       </Section>
 
       <p className="pb-4 text-center text-[11px] text-muted">
