@@ -3,7 +3,7 @@
  * - /_next/static + icons: cache first (immutable, hashed)
  * - other same-origin GET: stale-while-revalidate
  */
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL = `shell-${VERSION}`;
 const STATIC = `static-${VERSION}`;
 

@@ -128,3 +128,25 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     color-mix(in srgb, var(--muted) 12%, transparent) 6px 12px
   );
 }
+
+/* iOS zooms into inputs smaller than 16px: keep them at 16px on touch screens */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* app-like feel when installed */
+@media (display-mode: standalone) {
+  body {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+}
