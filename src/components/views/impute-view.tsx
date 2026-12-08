@@ -8,7 +8,7 @@ import { summarizeDay, imputationRows, type ImputationRow } from "@/lib/compute"
 import { addDays, dayKey, formatDay, weekStart } from "@/lib/time";
 import { fmtJira } from "@/lib/format";
 import { useNav } from "@/lib/nav";
-import type { Activity } from "@/lib/types";
+import { DAY_STATUS_META, type Activity } from "@/lib/types";
 import { Button, Card, Dot, Empty, cn } from "../ui";
 import { DayImputation, DoneCheck, MinutesInput, copy, jiraUrl } from "../day-imputation";
 
@@ -22,6 +22,8 @@ export function ImputeView() {
   const sessions = useStore((s) => s.sessions);
   const settings = useStore((s) => s.settings);
   const setImputation = useStore((s) => s.setImputation);
+  const dayMarks = useStore((s) => s.dayMarks);
+  const markOf = (d: string) => dayMarks.find((m) => m.id === d && m.status)?.status ?? null;
   const acts = useActivityMap();
   const imps = useImputationMap();
 
@@ -135,6 +137,7 @@ export function ImputeView() {
                         )}
                       >
                         {formatDay(p.day, { weekday: "short", day: "numeric" })}
+                        {markOf(p.day) && <span className="ml-1">{DAY_STATUS_META[markOf(p.day)!].emoji}</span>}
                       </button>
                     </th>
                   ))}

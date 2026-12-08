@@ -11,6 +11,7 @@ import { useNav } from "@/lib/nav";
 import { Timeline } from "../timeline";
 import { SessionEditor, type EditorTarget } from "../session-editor";
 import { DayImputation } from "../day-imputation";
+import { DayControls } from "../day-controls";
 import { ActivityBadge, Button, Card, SectionTitle, Segmented, Empty } from "../ui";
 
 export function DayView() {
@@ -82,6 +83,8 @@ export function DayView() {
           </Button>
         )}
       </div>
+
+      <DayControls day={selected} entries={summary.segments.length} isFuture={isFuture} />
 
       <div className="grid grid-cols-3 gap-2">
         {[
