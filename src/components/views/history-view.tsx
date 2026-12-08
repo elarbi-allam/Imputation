@@ -1,15 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { CalendarDays, ChevronRight, ScrollText, Check, Circle, CircleDashed } from "lucide-react";
+import { CalendarDays, ChevronRight, ChevronLeft, ScrollText, Check, Circle, CircleDashed } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { useActivityMap, useImputationMap, useNow, useTz } from "@/lib/hooks";
 import { summarizeDay, imputationRows, trackedDays } from "@/lib/compute";
-import { dayKey, formatDay, formatDateTime } from "@/lib/time";
-import { fmtDuration } from "@/lib/format";
+import { addDays, dayKey, formatDay, formatDateTime, weekStart, weekday } from "@/lib/time";
+import { fmtDuration, fmtJira } from "@/lib/format";
 import { useNav } from "@/lib/nav";
-import type { LogEvent } from "@/lib/types";
-import { Card, Empty, Segmented, Input, cn } from "../ui";
+import { DAY_STATUS_META, type LogEvent } from "@/lib/types";
+import { Button, Card, Empty, Segmented, Input, cn } from "../ui";
 
 const LOG_LABEL: Record<LogEvent["type"], string> = {
   start: "Démarrage",
@@ -22,10 +22,11 @@ const LOG_LABEL: Record<LogEvent["type"], string> = {
   export: "Export",
   impute: "Imputation",
   settings: "Réglages",
+  day: "Journée",
 };
 
 export function HistoryView() {
-  const [tab, setTab] = useState<"days" | "log">("days");
+  const [tab, setTab] = useState<"calendar" | "days" | "log">("calendar");
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -34,12 +35,13 @@ export function HistoryView() {
           value={tab}
           onChange={setTab}
           options={[
-            { value: "days", label: "Jours" },
-            { value: "log", label: "Journal d'actions" },
+            { value: "calendar", label: "Calendrier" },
+            { value: "days", label: "Liste" },
+            { value: "log", label: "Journal" },
           ]}
         />
       </div>
-      {tab === "days" ? <DaysList /> : <LogList />}
+      {tab === "calendar" ? <CalendarView /> : tab === "days" ? <DaysList /> : <LogList />}
     </div>
   );
 }
@@ -55,7 +57,12 @@ function DaysList() {
   const [limit, setLimit] = useState(30);
   const today = dayKey(now, tz);
 
-  const days = useMemo(() => trackedDays(sessions, tz, now), [sessions, tz, now]);
+  const dayMarks = useStore((s) => s.dayMarks);
+  const marks = useMemo(() => new Map(dayMarks.filter((m) => m.status).map((m) => [m.id, m.status!])), [dayMarks]);
+  const days = useMemo(
+    () => [...new Set([...trackedDays(sessions, tz, now), ...marks.keys()])].filter((d) => d <= today).sort().reverse(),
+    [sessions, tz, now, marks, today],
+  );
   const rows = useMemo(
     () =>
       days.slice(0, limit).map((d) => {
@@ -79,6 +86,7 @@ function DaysList() {
     <div className="space-y-1">
       {rows.map(({ d, summary, total, done }, i) => {
         const header = i === 0 || months[i] !== months[i - 1] ? months[i] : null;
+        const mark = marks.get(d);
         const status = total === 0 ? "none" : done === total ? "done" : done > 0 ? "partial" : "todo";
         return (
           <div key={d}>
@@ -100,6 +108,7 @@ function DaysList() {
                     ))}
                 </div>
                 <div className="mt-1.5 truncate text-xs text-muted">
+                  {mark && `${DAY_STATUS_META[mark].emoji} ${DAY_STATUS_META[mark].label} · `}
                   {[...summary.byActivity.entries()]
                     .sort((a, b) => b[1] - a[1])
                     .slice(0, 4)
@@ -164,5 +173,155 @@ function LogList() {
         </button>
       )}
     </div>
+  );
+}
+
+function CalendarView() {
+  const tz = useTz();
+  const now = useNow(60_000);
+  const today = dayKey(now, tz);
+  const [month, setMonth] = useState(today.slice(0, 7));
+  const sessions = useStore((s) => s.sessions);
+  const settings = useStore((s) => s.settings);
+  const dayMarks = useStore((s) => s.dayMarks);
+  const acts = useActivityMap();
+  const imps = useImputationMap();
+  const openDay = useNav((s) => s.openDay);
+
+  const shift = (n: number) => {
+    const [y, m] = month.split("-").map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + n, 1));
+    setMonth(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
+  };
+
+  const data = useMemo(() => {
+    const marks = new Map(dayMarks.filter((m) => m.status).map((m) => [m.id, m.status!]));
+    const first = `${month}-01`;
+    const start = weekStart(first);
+    const cells = [];
+    let d = start;
+    let billable = 0;
+    let worked = 0;
+    let off = 0;
+    let todo = 0;
+    let missing = 0;
+    for (let i = 0; i < 42; i++) {
+      const inMonth = d.startsWith(month);
+      if (i % 7 === 0 && i > 0 && !inMonth && d > first) break;
+      const future = d > today;
+      const summary = future ? null : summarizeDay(d, sessions, acts, tz, now);
+      const rows = summary ? imputationRows(d, summary, acts, imps, settings).filter((r) => r.minutes > 0) : [];
+      const done = rows.filter((r) => r.done).length;
+      const mark = marks.get(d) ?? null;
+      const isWorkDay = settings.workDays.includes(weekday(d));
+      const tracked = (summary?.totalMs ?? 0) > 0;
+      let state: "future" | "off" | "done" | "partial" | "todo" | "missing" | "rest" | "empty" = "empty";
+      if (future) state = "future";
+      else if (mark) state = "off";
+      else if (rows.length) state = done === rows.length ? "done" : done > 0 ? "partial" : "todo";
+      else if (tracked) state = "done";
+      else if (isWorkDay && d < today) state = "missing";
+      else state = "rest";
+      if (inMonth && !future) {
+        billable += summary?.billableMs ?? 0;
+        if (tracked) worked++;
+        if (mark) off++;
+        if ((state === "todo" || state === "partial") && d < today) todo++;
+        if (state === "missing") missing++;
+      }
+      cells.push({ d, inMonth, state, mark, billableMs: summary?.billableMs ?? 0, isWorkDay });
+      d = addDays(d, 1);
+    }
+    return { cells, billable, worked, off, todo, missing };
+  }, [month, sessions, settings, dayMarks, acts, imps, tz, now, today]);
+
+  const styles: Record<string, string> = {
+    done: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    partial: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    todo: "bg-rose-500/12 text-rose-700 dark:text-rose-300",
+    missing: "border border-dashed border-rose-400/50 text-muted",
+    off: "bg-surface-2 text-muted",
+    rest: "text-muted/60",
+    future: "text-muted/40",
+    empty: "",
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="icon" onClick={() => shift(-1)} aria-label="Mois précédent">
+          <ChevronLeft size={18} />
+        </Button>
+        <div className="flex-1 text-center text-base font-semibold">
+          {formatDay(`${month}-01`, { month: "long", year: "numeric" })}
+        </div>
+        <Button variant="outline" size="icon" onClick={() => shift(1)} disabled={month >= today.slice(0, 7)} aria-label="Mois suivant">
+          <ChevronRight size={18} />
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          { l: "À imputer", v: fmtJira(Math.round(data.billable / 60000)) },
+          { l: "Jours travaillés", v: String(data.worked) },
+          { l: "Jours off / congés", v: String(data.off) },
+          { l: "Jours à saisir", v: String(data.todo), warn: data.todo > 0 },
+        ].map((k) => (
+          <Card key={k.l} className="px-3 py-2.5">
+            <div className={cn("tabular text-lg font-semibold", k.warn && "text-amber-600 dark:text-amber-400")}>{k.v}</div>
+            <div className="text-[11px] text-muted">{k.l}</div>
+          </Card>
+        ))}
+      </div>
+
+      <Card className="p-2 sm:p-3">
+        <div className="grid grid-cols-7 gap-1 pb-1 text-center text-[10px] font-semibold uppercase tracking-wide text-muted">
+          {["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((x) => (
+            <div key={x}>{x}</div>
+          ))}
+        </div>
+        <div className="grid grid-cols-7 gap-1">
+          {data.cells.map((c) => (
+            <button
+              key={c.d}
+              disabled={c.state === "future"}
+              onClick={() => openDay(c.d === today ? null : c.d)}
+              className={cn(
+                "flex aspect-square flex-col items-center justify-center rounded-xl text-xs transition hover:ring-2 hover:ring-accent/40 disabled:hover:ring-0 sm:aspect-[4/3]",
+                styles[c.state],
+                !c.inMonth && "opacity-35",
+                c.d === today && "ring-2 ring-accent",
+              )}
+            >
+              <span className="text-sm font-semibold leading-none">{Number(c.d.slice(8))}</span>
+              <span className="tabular mt-1 text-[10px] leading-none">
+                {c.mark ? DAY_STATUS_META[c.mark].emoji : c.billableMs > 0 ? fmtJira(Math.round(c.billableMs / 60000)) : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 px-1 text-[11px] text-muted">
+        <Legend cls="bg-emerald-500/40" label="Imputé" />
+        <Legend cls="bg-amber-500/40" label="Partiel" />
+        <Legend cls="bg-rose-500/40" label="À imputer" />
+        <Legend cls="border border-dashed border-rose-400" label="Jour ouvré sans suivi" />
+        <Legend cls="bg-surface-2 border border-line" label="Off / congé" />
+      </div>
+      {data.missing > 0 && (
+        <p className="px-1 text-xs text-muted">
+          {data.missing} jour{data.missing > 1 ? "s" : ""} ouvré{data.missing > 1 ? "s" : ""} sans suivi ce mois-ci : ouvrez-les pour ajouter des entrées ou les marquer en congé.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Legend({ cls, label }: { cls: string; label: string }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className={cn("h-2.5 w-2.5 rounded-sm", cls)} /> {label}
+    </span>
   );
 }
